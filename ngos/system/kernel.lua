@@ -187,7 +187,7 @@ end
 
 while true do
     drawOverlay()
-    local eventData = {computer.pullSignal(0.1)}
+    local eventData = {computer.pullSignal(0.01)}
     local ev = eventData[1]
     local handled = false
 
@@ -293,7 +293,7 @@ while true do
         handled = true
     end
 
-    if not handled and ev then
+    if not handled then
         if activeProcess then
             local ok, err = coroutine.resume(activeProcess.routine, table.unpack(eventData))
 
