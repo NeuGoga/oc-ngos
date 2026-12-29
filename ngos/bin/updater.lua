@@ -2,8 +2,13 @@ local component = require("component")
 local computer = require("computer")
 local fs = require("filesystem")
 local serialization = require("serialization")
-local internet = require("internet")
 local term = require("term")
+
+local okHttp, http = pcall(require, "http")
+if not okHttp then http = dofile("/ngos/lib/http.lua") end
+
+local okSha, sha256 = pcall(require, "sha256")
+if not okSha then sha256 = dofile("/ngos/lib/sha256.lua") end
 
 local gpu = component.gpu
 local w, h = gpu.getResolution()
@@ -14,27 +19,27 @@ local VERSION_FILE = "/etc/os.info"
 
 local T = _G.ngos.theme
 
-local function httpGet(url)
-    local success, response = pcall(internet.request, url)
-    if not success or not response then return nil end
-    
-    local data = ""
+local function waitForInput()
     while true do
-        local chunk_success, chunk = pcall(response)
-        if not chunk_success then return nil end
-        if not chunk then break end
-        data = data .. chunk
+        local ev = coroutine.yield()
+        if ev == "key_down" or ev == "touch" then
+            return
+        end
     end
-    return data
+end
+
+local function normalizeHashInput(content)
+    return (content or ""):gsub("\r", ""):gsub("%s+$", "")
 end
 
 local function header()
+    w, h = gpu.getResolution()
     gpu.setBackground(T.bg)
     gpu.fill(1, 1, w, h, " ")
     gpu.setForeground(T.accent)
     gpu.set(2, 1, "NgOS System Updater")
     gpu.setForeground(T.gray)
-    gpu.set(2, 2, string.rep("-", w - 4))
+    gpu.set(2, 2, string.rep("-", math.max(1, w - 4)))
 end
 
 header()
@@ -46,40 +51,40 @@ gpu.set(2, 4, "Current Version: " .. currentVer)
 gpu.setForeground(T.gray)
 gpu.set(2, 5, "Checking remote server...")
 
-local respStr = httpGet(MANIFEST_URL)
+local respStr = http.get(MANIFEST_URL)
 if not respStr then
     gpu.setForeground(T.err)
     gpu.set(2, 7, "Error: Could not connect to GitHub.")
-    gpu.set(2, 8, "Press any key to exit.")
-    coroutine.yield("key_down")
+    gpu.set(2, 8, "Press any key or tap to exit.")
+    waitForInput()
     return
 end
 
-local manifest = serialization.unserialize(respStr)
-if not manifest or not manifest.version then
+local okParse, manifest = pcall(serialization.unserialize, respStr)
+if not okParse or type(manifest) ~= "table" or not manifest.version or type(manifest.files) ~= "table" then
     gpu.setForeground(T.err)
     gpu.set(2, 7, "Error: Invalid manifest data.")
-    os.sleep(2)
+    gpu.set(2, 8, "Press any key or tap to exit.")
+    waitForInput()
     return
 end
 
-local forceUpdate = false
 if manifest.version == currentVer then
     gpu.setForeground(T.accent)
     gpu.set(2, 7, "System is up to date!")
     gpu.setForeground(T.gray)
-    gpu.set(2, 8, "Remote: v" .. manifest.version)
-    
+    gpu.set(2, 8, "Remote: v" .. tostring(manifest.version))
+
     gpu.setForeground(T.text)
     gpu.set(2, 10, "Force update anyway? (y/n): ")
     term.setCursor(30, 10)
-    local input = term.read():gsub("\n", "")
-    
+    local rawInput = term.read()
+    local input = rawInput and rawInput:gsub("%s+", "") or ""
+
     if string.lower(input) ~= "y" then return end
-    forceUpdate = true
 else
     gpu.setForeground(T.accent)
-    gpu.set(2, 7, "New version found: v" .. manifest.version)
+    gpu.set(2, 7, "New version found: v" .. tostring(manifest.version))
     gpu.setForeground(T.text)
     gpu.set(2, 9, "Press [Enter] to install...")
     term.read()
@@ -87,31 +92,92 @@ end
 
 header()
 gpu.setForeground(T.accent)
-gpu.set(2, 4, "Updating to v" .. manifest.version .. "...")
+gpu.set(2, 4, "Updating to v" .. tostring(manifest.version) .. "...")
 
+local hashes = (type(manifest.hashes) == "table") and manifest.hashes or {}
+local staged = {}
+local errors = 0
 local currentY = 6
+
+local function cleanupStaged()
+    for _, item in ipairs(staged) do
+        if fs.exists(item.tmp) then
+            fs.remove(item.tmp)
+        end
+    end
+end
+
 for localPath, remoteUrl in pairs(manifest.files) do
     gpu.setForeground(T.gray)
     gpu.set(3, currentY, "> " .. fs.name(localPath))
-    
-    local fileData = httpGet(remoteUrl)
-    if fileData then
+
+    local expectedHash = hashes[localPath]
+    local url = (type(remoteUrl) == "table") and remoteUrl.url or remoteUrl
+    if type(remoteUrl) == "table" and remoteUrl.sha256 then
+        expectedHash = remoteUrl.sha256
+    end
+
+    local fileData = http.get(url)
+    if not fileData then
+        gpu.setForeground(0xFF0000)
+        gpu.set(math.max(4, w - 10), currentY, "[ERR]")
+        errors = errors + 1
+    elseif expectedHash and expectedHash ~= "" and sha256.hex(normalizeHashInput(fileData)) ~= expectedHash then
+        gpu.setForeground(0xFF0000)
+        gpu.set(math.max(4, w - 10), currentY, "[BAD]")
+        errors = errors + 1
+    else
         local dir = fs.path(localPath)
         if not fs.exists(dir) then fs.makeDirectory(dir) end
-        
-        local f = io.open(localPath, "w")
-        f:write(fileData)
-        f:close()
-        
-        gpu.setForeground(0x00FF00)
-        gpu.set(w - 10, currentY, "[OK]")
-    else
-        gpu.setForeground(0xFF0000)
-        gpu.set(w - 10, currentY, "[ERR]")
+
+        local tmpPath = localPath .. ".tmp"
+        local f = io.open(tmpPath, "wb")
+        if f then
+            f:write(fileData)
+            f:close()
+            table.insert(staged, { tmp = tmpPath, dest = localPath })
+            gpu.setForeground(0x00FF00)
+            gpu.set(math.max(4, w - 10), currentY, "[OK]")
+        else
+            gpu.setForeground(0xFF0000)
+            gpu.set(math.max(4, w - 10), currentY, "[IO]")
+            errors = errors + 1
+        end
     end
-    
+
     currentY = currentY + 1
-    if currentY > h - 2 then currentY = 6 end 
+    if currentY > h - 5 then currentY = 6 end
+end
+
+if errors > 0 then
+    cleanupStaged()
+    gpu.setForeground(T.err)
+    gpu.set(2, math.min(h - 3, currentY + 1), "Update aborted (" .. errors .. " error(s)). Live files untouched.")
+    gpu.setForeground(T.text)
+    gpu.set(2, math.min(h - 2, currentY + 2), "Press any key or tap to exit.")
+    waitForInput()
+    return
+end
+
+for _, item in ipairs(staged) do
+    if fs.exists(item.dest) then
+        local removed = fs.remove(item.dest)
+        if not removed then
+            cleanupStaged()
+            gpu.setForeground(T.err)
+            gpu.set(2, math.min(h - 3, currentY + 1), "Failed to replace " .. fs.name(item.dest))
+            waitForInput()
+            return
+        end
+    end
+    local renamed = fs.rename(item.tmp, item.dest)
+    if not renamed then
+        cleanupStaged()
+        gpu.setForeground(T.err)
+        gpu.set(2, math.min(h - 3, currentY + 1), "Failed to install " .. fs.name(item.dest))
+        waitForInput()
+        return
+    end
 end
 
 local infoData = {
@@ -122,19 +188,21 @@ local infoData = {
 }
 
 local f = io.open(VERSION_FILE, "w")
-f:write(serialization.serialize(infoData))
-f:close()
+if f then
+    f:write(serialization.serialize(infoData))
+    f:close()
+end
 
 gpu.setForeground(0x00FF00)
-gpu.set(2, currentY + 1, "Update Complete!")
+gpu.set(2, math.min(h - 4, currentY + 1), "Update Complete!")
 
 if fs.exists("/ngos/bin/gen_digest.lua") then
     gpu.setForeground(T.gray)
-    gpu.set(2, currentY + 2, "Updating Security Digest...")
+    gpu.set(2, math.min(h - 3, currentY + 2), "Updating Security Digest...")
     dofile("/ngos/bin/gen_digest.lua")
 end
 
 gpu.setForeground(T.text)
-gpu.set(2, currentY + 4, "System will reboot in 3 seconds.")
+gpu.set(2, math.min(h - 1, currentY + 4), "System will reboot in 3 seconds.")
 os.sleep(3)
 computer.shutdown(true)

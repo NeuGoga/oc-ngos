@@ -20,12 +20,17 @@ local palettes = {
 }
 
 function theme.load()
-    local cfg = { name = "dark", quality = "low" } 
+    local cfg = { name = "dark", quality = "low" }
     if fs.exists("/etc/theme.cfg") then
         local f = io.open("/etc/theme.cfg", "r")
-        local data = serialization.unserialize(f:read("*a"))
-        f:close()
-        if data then cfg = data end
+        if f then
+            local raw = f:read("*a")
+            f:close()
+            local ok, data = pcall(serialization.unserialize, raw)
+            if ok and type(data) == "table" then
+                cfg = data
+            end
+        end
     end
 
     local screenDepth = gpu.maxDepth()
@@ -35,15 +40,17 @@ function theme.load()
 
     for k in pairs(theme.colors) do theme.colors[k] = nil end
     for k, v in pairs(activePalette) do theme.colors[k] = v end
-    
-    theme.currentName = cfg.name
-    theme.currentQuality = cfg.quality
+
+    theme.currentName = cfg.name or "dark"
+    theme.currentQuality = cfg.quality or "low"
 end
 
 function theme.save(newName, newQuality)
     local f = io.open("/etc/theme.cfg", "w")
-    f:write(serialization.serialize({ name = newName, quality = newQuality }))
-    f:close()
+    if f then
+        f:write(serialization.serialize({ name = newName, quality = newQuality }))
+        f:close()
+    end
     theme.load()
 end
 

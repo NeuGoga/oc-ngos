@@ -10,17 +10,19 @@ local serialization = require("serialization")
 local gpu = component.gpu
 local w, h = gpu.getResolution()
 
-package.path = package.path .. ";/?.lua"
-
 _G.ngos = {}
 
 local function loadOSVersion()
     if fs.exists("/etc/os.info") then
         local f = io.open("/etc/os.info", "r")
-        local content = f:read("*a")
-        f:close()
-        local data = serialization.unserialize(content)
-        return data and data.version or "Unknown"
+        if f then
+            local content = f:read("*a")
+            f:close()
+            local ok, data = pcall(serialization.unserialize, content)
+            if ok and type(data) == "table" and data.version then
+                return tostring(data.version)
+            end
+        end
     end
     return "Dev Build"
 end
@@ -30,7 +32,7 @@ _G.ngos.version = loadOSVersion()
 local themeLib = dofile("/ngos/system/theme.lua")
 themeLib.load()
 _G.ngos.themeLib = themeLib
-_G.ngos.theme = themeLib.colors 
+_G.ngos.theme = themeLib.colors
 
 local sec = dofile("/ngos/system/security.lua")
 sec.checkIntegrity()
@@ -41,6 +43,7 @@ local pidCounter = 1
 local activeProcess = nil
 local isTaskSwitcherOpen = false
 local desktopRoutine = nil
+local overlayDirty = true
 
 local function getAppName(path)
     local parts = {}
@@ -60,13 +63,29 @@ end
 local function killProcess(proc)
     for i, p in ipairs(processes) do
         if p == proc then
-            table.remove(processes, i);
+            table.remove(processes, i)
             break
         end
     end
     if activeProcess == proc then
         activeProcess = nil
     end
+    overlayDirty = true
+end
+
+local function clearScreen()
+    gpu.setBackground(_G.ngos.theme.bg)
+    gpu.fill(1, 1, w, h, " ")
+end
+
+local function refreshCurrent()
+    clearScreen()
+    if activeProcess then
+        coroutine.resume(activeProcess.routine, "refresh")
+    elseif desktopRoutine then
+        coroutine.resume(desktopRoutine, "refresh")
+    end
+    overlayDirty = true
 end
 
 local function drawOverlay()
@@ -87,10 +106,10 @@ local function drawOverlay()
     end
 
     if isTaskSwitcherOpen then
-        local boxW = 24
+        local boxW = math.min(24, w)
         local boxH = #processes + 2
-        local startX = math.floor((w - boxW) / 2)
-        local startY = math.floor((h - boxH) / 2)
+        local startX = math.max(1, math.floor((w - boxW) / 2))
+        local startY = math.max(1, math.floor((h - boxH) / 2))
 
         gpu.setBackground(T.header)
         gpu.fill(startX, startY, boxW, boxH, " ")
@@ -98,7 +117,7 @@ local function drawOverlay()
         gpu.setBackground(T.accent)
         gpu.setForeground(T.bg)
         local title = " Running Apps"
-        gpu.set(startX, startY, title .. string.rep(" ", boxW - string.len(title) - 1))
+        gpu.set(startX, startY, title .. string.rep(" ", math.max(0, boxW - #title - 1)))
 
         gpu.setBackground(T.err)
         gpu.setForeground(T.white)
@@ -109,12 +128,15 @@ local function drawOverlay()
             gpu.setBackground(T.header)
             gpu.setForeground(T.text)
 
-            gpu.set(startX + 1, lineY, getAppName(proc.path))
+            local name = getAppName(proc.path)
+            if #name > boxW - 3 then name = name:sub(1, math.max(1, boxW - 3)) end
+            gpu.set(startX + 1, lineY, name)
 
             gpu.setForeground(T.warn)
             gpu.set(startX + boxW - 2, lineY, "x")
         end
     end
+    overlayDirty = false
 end
 
 local function loadDesktop()
@@ -132,7 +154,7 @@ local function loadDesktop()
     local fn, err = loadfile(path, "t", env)
 
     if not fn then
-        gpu.set(1, 20, "Load Error: " .. tostring(err))
+        gpu.set(1, math.min(20, h), "Load Error: " .. tostring(err))
         return nil
     end
 
@@ -175,8 +197,7 @@ end
 
 desktopRoutine = loadDesktop()
 
-gpu.setBackground(_G.ngos.theme.bg)
-gpu.fill(1, 1, w, h, " ")
+clearScreen()
 
 if desktopRoutine then
     local ok, err = coroutine.resume(desktopRoutine)
@@ -186,27 +207,31 @@ if desktopRoutine then
 end
 
 while true do
-    drawOverlay()
-    local eventData = {computer.pullSignal(0.01)}
+    if overlayDirty then
+        drawOverlay()
+    end
+
+    local timeout = activeProcess and 0.05 or 1.0
+    local eventData = { computer.pullSignal(timeout) }
     local ev = eventData[1]
     local handled = false
 
-    if ev == "touch" then
+    if ev == "screen_resized" then
+        w, h = gpu.getResolution()
+        overlayDirty = true
+    elseif ev == "touch" then
         local x, y = eventData[3], eventData[4]
 
         if isTaskSwitcherOpen then
-            local boxW = 24
+            local boxW = math.min(24, w)
             local boxH = #processes + 2
-            local startX = math.floor((w - boxW) / 2)
-            local startY = math.floor((h - boxH) / 2)
+            local startX = math.max(1, math.floor((w - boxW) / 2))
+            local startY = math.max(1, math.floor((h - boxH) / 2))
 
-            if x >= startX and x <= startX + boxW and y >= startY and y <= startY + boxH then
+            if x >= startX and x <= startX + boxW - 1 and y >= startY and y <= startY + boxH - 1 then
                 if y == startY and x >= startX + boxW - 1 then
                     isTaskSwitcherOpen = false
-                    gpu.setBackground(_G.ngos.theme.bg)
-                    gpu.fill(1, 1, w, h, " ")
-                    if activeProcess then coroutine.resume(activeProcess.routine, "refresh")
-                    elseif desktopRoutine then coroutine.resume(desktopRoutine, "refresh") end
+                    refreshCurrent()
                 else
                     local row = y - startY
                     if row > 0 and row <= #processes then
@@ -216,65 +241,54 @@ while true do
                             if #processes == 0 then
                                 isTaskSwitcherOpen = false
                             end
-                            gpu.setBackground(_G.ngos.theme.bg)
-                            gpu.fill(1, 1, w, h, " ")
-
-                            if activeProcess then coroutine.resume(activeProcess.routine, "refresh")
-                            elseif desktopRoutine then coroutine.resume(desktopRoutine, "refresh") end
+                            refreshCurrent()
                         else
                             isTaskSwitcherOpen = false
                             activeProcess = proc
-                            gpu.setBackground(_G.ngos.theme.bg)
-                            gpu.fill(1, 1, w, h, " ")
-                            coroutine.resume(activeProcess.routine, "refresh")
+                            refreshCurrent()
                         end
                     end
                 end
                 handled = true
             else
                 isTaskSwitcherOpen = false
-                gpu.setBackground(_G.ngos.theme.bg)
-                gpu.fill(1, 1, w, h, " ")
-
-                if activeProcess then coroutine.resume(activeProcess.routine, "refresh")
-                elseif desktopRoutine then coroutine.resume(desktopRoutine, "refresh") end
-
+                refreshCurrent()
                 handled = true
             end
 
         elseif y == 1 then
             if x == w and activeProcess then
                 killProcess(activeProcess)
-                gpu.setBackground(_G.ngos.theme.bg)
-                gpu.fill(1, 1, w, h, " ")
+                clearScreen()
                 if desktopRoutine then
                     coroutine.resume(desktopRoutine, "refresh")
                 end
+                overlayDirty = true
                 handled = true
 
             elseif x == w - 1 and activeProcess then
                 activeProcess = nil
-                gpu.setBackground(_G.ngos.theme.bg)
-                gpu.fill(1, 1, w, h, " ")
+                clearScreen()
                 if desktopRoutine then
                     coroutine.resume(desktopRoutine, "refresh")
                 end
+                overlayDirty = true
                 handled = true
 
             elseif x == w and not activeProcess and #processes > 0 then
                 isTaskSwitcherOpen = true
+                overlayDirty = true
                 handled = true
             end
         end
 
     elseif ev == "ngos_launch" then
         isTaskSwitcherOpen = false
-        local proc = launchApp(eventData[2])
+        local proc, launchErr = launchApp(eventData[2])
         if proc then
             activeProcess = proc
-            gpu.setBackground(_G.ngos.theme.bg)
-            gpu.fill(1, 1, w, h, " ")
-            
+            clearScreen()
+
             local ok, err = coroutine.resume(activeProcess.routine)
             if not ok then
                 gpu.setBackground(_G.ngos.theme.err)
@@ -283,17 +297,28 @@ while true do
                 gpu.set(1, 1, "Launch Error: " .. tostring(err))
                 os.sleep(3)
                 killProcess(activeProcess)
-                gpu.setBackground(_G.ngos.theme.bg)
-                gpu.fill(1, 1, w, h, " ")
+                clearScreen()
                 if desktopRoutine then
                     coroutine.resume(desktopRoutine, "refresh")
                 end
             end
+            overlayDirty = true
+        elseif launchErr then
+            gpu.setBackground(_G.ngos.theme.err)
+            gpu.fill(1, 1, w, h, " ")
+            gpu.setForeground(_G.ngos.theme.white)
+            gpu.set(1, 1, "Load Error: " .. tostring(launchErr))
+            os.sleep(2)
+            clearScreen()
+            if desktopRoutine then
+                coroutine.resume(desktopRoutine, "refresh")
+            end
+            overlayDirty = true
         end
         handled = true
     end
 
-    if not handled then
+    if not handled and (activeProcess or ev ~= nil) then
         if activeProcess then
             local ok, err = coroutine.resume(activeProcess.routine, table.unpack(eventData))
 
@@ -306,18 +331,19 @@ while true do
                     os.sleep(3)
                 end
                 killProcess(activeProcess)
-                gpu.setBackground(_G.ngos.theme.bg)
-                gpu.fill(1, 1, w, h, " ")
+                clearScreen()
                 if desktopRoutine then
                     coroutine.resume(desktopRoutine, "refresh")
                 end
             end
+            overlayDirty = true
         else
             if desktopRoutine then
                 local ok, err = coroutine.resume(desktopRoutine, table.unpack(eventData))
                 if not ok then
                     gpu.set(1, 1, "Desktop Error: " .. tostring(err))
                 end
+                overlayDirty = true
             end
         end
     end
