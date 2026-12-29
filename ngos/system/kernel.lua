@@ -1,3 +1,30 @@
+if _G.NGOS_RECOVERY_MODE then
+    _G.NGOS_RECOVERY_MODE = nil
+    package.path = package.path .. ";/?.lua;/ngos/system/?.lua;/ngos/lib/?.lua"
+    local okSec, secRec = pcall(dofile, "/ngos/system/security.lua")
+    if okSec and secRec and secRec.isEnabled and secRec.isEnabled() then
+        -- Block Ctrl+Alt+C / interrupts from bypassing the password prompt
+        while true do
+            local okAuth, authed = pcall(secRec.bootLogin)
+            if okAuth and authed then
+                break
+            end
+        end
+    end
+    local okComp, compRec = pcall(require, "component")
+    if okComp and compRec.isAvailable("gpu") then
+        local g = compRec.gpu
+        local gw, gh = g.getResolution()
+        g.setBackground(0x000000)
+        g.setForeground(0xFFFFFF)
+        g.fill(1, 1, gw, gh, " ")
+    end
+    print("NgOS Recovery Mode (OpenOS Shell)")
+    print("Type 'reboot' to return to NgOS Fast Boot,")
+    print("or '/ngos/system/kernel.lua' to start NgOS now.")
+    return
+end
+
 _G.unpack = _G.unpack or table.unpack
 
 package.path = package.path .. ";/?.lua;/ngos/system/?.lua;/ngos/lib/?.lua"
@@ -5,7 +32,8 @@ package.path = package.path .. ";/?.lua;/ngos/system/?.lua;/ngos/lib/?.lua"
 local computer = require("computer")
 local component = require("component")
 local fs = require("filesystem")
-local serialization = require("serialization")
+local okCfg, cfg = pcall(require, "cfg")
+if not okCfg then cfg = dofile("/ngos/lib/cfg.lua") end
 local realEvent = require("event")
 
 local gpu = component.gpu
@@ -33,7 +61,8 @@ local function loadOSVersion()
         if f then
             local content = f:read("*a")
             f:close()
-            local ok, data = pcall(serialization.unserialize, content)
+            local data = cfg.decode(content)
+            local ok = (data ~= nil)
             if ok and type(data) == "table" and data.version then
                 return tostring(data.version)
             end
@@ -111,6 +140,13 @@ local function cleanupProcess(proc)
             pcall(realEvent.ignore, entry.name, entry.wrapped)
         end
         proc.listeners = {}
+    end
+end
+
+local function runHooks(list)
+    if not list then return end
+    for _, fn in ipairs(list) do
+        pcall(fn)
     end
 end
 
@@ -404,6 +440,8 @@ local function launchApp(path)
         timers = {},
         listeners = {},
         onCloseHooks = {},
+        onBgHooks = {},
+        onFgHooks = {},
         bgError = nil
     }
 
@@ -419,6 +457,16 @@ local function launchApp(path)
         onClose = function(fn)
             if type(fn) == "function" then
                 table.insert(proc.onCloseHooks, fn)
+            end
+        end,
+        onBackground = function(fn)
+            if type(fn) == "function" then
+                table.insert(proc.onBgHooks, fn)
+            end
+        end,
+        onForeground = function(fn)
+            if type(fn) == "function" then
+                table.insert(proc.onFgHooks, fn)
             end
         end
     }, {
@@ -487,6 +535,11 @@ local function stepKernel()
     end
 
     local timeout = activeProcess and 0.05 or 1.0
+    if realEvent.nextTimeout then
+        local nextT = realEvent.nextTimeout() - computer.uptime()
+        if nextT < 0 then nextT = 0 end
+        if nextT < timeout then timeout = nextT end
+    end
     local eventData = { computer.pullSignal(timeout) }
     local ev = eventData[1]
     local handled = false
@@ -544,7 +597,11 @@ local function stepKernel()
                             refreshCurrent()
                         else
                             isTaskSwitcherOpen = false
+                            if activeProcess and activeProcess ~= proc then
+                                runHooks(activeProcess.onBgHooks)
+                            end
                             activeProcess = proc
+                            runHooks(proc.onFgHooks)
                             refreshCurrent()
                         end
                     end
@@ -563,7 +620,9 @@ local function stepKernel()
                 handled = true
 
             elseif x == w - 1 and activeProcess then
+                local prev = activeProcess
                 activeProcess = nil
+                runHooks(prev.onBgHooks)
                 recoverDesktop()
                 handled = true
 
@@ -578,6 +637,9 @@ local function stepKernel()
         isTaskSwitcherOpen = false
         local proc, launchErr = launchApp(eventData[2])
         if proc then
+            if activeProcess and activeProcess ~= proc then
+                runHooks(activeProcess.onBgHooks)
+            end
             activeProcess = proc
             clearScreen()
 

@@ -1,6 +1,7 @@
 local component = require("component")
 local fs = require("filesystem")
-local serialization = require("serialization")
+local okCfg, cfg = pcall(require, "cfg")
+if not okCfg then cfg = dofile("/ngos/lib/cfg.lua") end
 
 local okHttp, http = pcall(require, "http")
 if not okHttp then http = dofile("/ngos/lib/http.lua") end
@@ -29,7 +30,7 @@ local hitboxes = {}
 
 local function safeUnserialize(str)
     if type(str) ~= "string" or str == "" then return nil end
-    local ok, data = pcall(serialization.unserialize, str)
+    local ok, data = pcall(cfg.decode, str)
     if ok then return data end
     return nil
 end
@@ -204,7 +205,7 @@ end
 local function saveInstalledData(data)
     local f = io.open(INSTALLED_FILE, "w")
     if not f then return false end
-    f:write(serialization.serialize(data))
+    f:write(cfg.encode(data))
     f:close()
     return true
 end

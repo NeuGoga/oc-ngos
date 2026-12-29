@@ -1,8 +1,8 @@
 local component = require("component")
 local computer = require("computer")
 local fs = require("filesystem")
-local serialization = require("serialization")
-local term = require("term")
+local okCfg, cfg = pcall(require, "cfg")
+if not okCfg then cfg = dofile("/ngos/lib/cfg.lua") end
 
 local okHttp, http = pcall(require, "http")
 if not okHttp then http = dofile("/ngos/lib/http.lua") end
@@ -60,7 +60,7 @@ if not respStr then
     return
 end
 
-local okParse, manifest = pcall(serialization.unserialize, respStr)
+local okParse, manifest = pcall(cfg.decode, respStr)
 if not okParse or type(manifest) ~= "table" or not manifest.version or type(manifest.files) ~= "table" then
     gpu.setForeground(T.err)
     gpu.set(2, 7, "Error: Invalid manifest data.")
@@ -77,17 +77,29 @@ if manifest.version == currentVer then
 
     gpu.setForeground(T.text)
     gpu.set(2, 10, "Force update anyway? (y/n): ")
-    term.setCursor(30, 10)
-    local rawInput = term.read()
-    local input = rawInput and rawInput:gsub("%s+", "") or ""
-
-    if string.lower(input) ~= "y" then return end
+    local confirmed = false
+    while true do
+        local ev, _, ch, code = coroutine.yield()
+        if ev == "key_down" then
+            if ch == 121 or ch == 89 then -- y / Y
+                gpu.set(30, 10, "y")
+                confirmed = true
+                break
+            elseif ch == 110 or ch == 78 or code == 1 or code == 28 then -- n / N / Esc / Enter
+                gpu.set(30, 10, "n")
+                break
+            end
+        elseif ev == "touch" then
+            break
+        end
+    end
+    if not confirmed then return end
 else
     gpu.setForeground(T.accent)
     gpu.set(2, 7, "New version found: v" .. tostring(manifest.version))
     gpu.setForeground(T.text)
-    gpu.set(2, 9, "Press [Enter] to install...")
-    term.read()
+    gpu.set(2, 9, "Press any key or tap to install...")
+    waitForInput()
 end
 
 header()
@@ -108,6 +120,8 @@ local function cleanupStaged()
 end
 
 for localPath, remoteUrl in pairs(manifest.files) do
+    gpu.setBackground(T.bg)
+    gpu.fill(2, currentY, math.max(1, w - 3), 1, " ")
     gpu.setForeground(T.gray)
     gpu.set(3, currentY, "> " .. fs.name(localPath))
 
@@ -189,7 +203,7 @@ local infoData = {
 
 local f = io.open(VERSION_FILE, "w")
 if f then
-    f:write(serialization.serialize(infoData))
+    f:write(cfg.encode(infoData))
     f:close()
 end
 

@@ -1,8 +1,8 @@
 local fs = require("filesystem")
-local serialization = require("serialization")
+local okCfg, cfgLib = pcall(require, "cfg")
+if not okCfg then cfgLib = dofile("/ngos/lib/cfg.lua") end
 local computer = require("computer")
 local component = require("component")
-local term = require("term")
 
 local gpu = component.gpu
 
@@ -18,7 +18,7 @@ local security = {}
 
 local function safeUnserialize(str)
     if type(str) ~= "string" or str == "" then return nil end
-    local ok, data = pcall(serialization.unserialize, str)
+    local ok, data = pcall(cfgLib.decode, str)
     if ok and type(data) == "table" then return data end
     return nil
 end
@@ -39,7 +39,7 @@ end
 local function saveConfig(data)
     local f = io.open(CONFIG_FILE, "w")
     if not f then return false end
-    f:write(serialization.serialize(data))
+    f:write(cfgLib.encode(data))
     f:close()
     return true
 end
@@ -134,21 +134,43 @@ function security.isEnabled()
     return cfg.enabled == true
 end
 
+local function waitForContinue()
+    while true do
+        local ev, _, _, code = computer.pullSignal()
+        if ev == "touch" or (ev == "key_down" and (code == 28 or code == 57)) then
+            return
+        end
+    end
+end
+
 function security.checkIntegrity()
     gpu.setBackground(0x000000)
     local w, h = gpu.getResolution()
     gpu.fill(1, 1, w, h, " ")
-    term.setCursor(1, 1)
 
-    gpu.setForeground(0xFFFFFF)
-    print("NgOS Boot Guard")
-    print("Verifying System Files...")
+    local row = 1
+    local function nextRow()
+        if row >= h then
+            gpu.copy(1, 2, w, h - 1, 0, -1)
+            gpu.fill(1, h, w, 1, " ")
+            row = h
+        else
+            row = row + 1
+        end
+    end
+    local function writeLine(text, color)
+        gpu.setForeground(color or 0xFFFFFF)
+        gpu.set(1, row, tostring(text))
+        nextRow()
+    end
+
+    writeLine("NgOS Boot Guard", 0xFFFFFF)
+    writeLine("Verifying System Files...", 0xFFFFFF)
 
     if not fs.exists(SIGNATURES_FILE) then
-        gpu.setForeground(0xFFAA00)
-        print("Warning: " .. SIGNATURES_FILE .. " is missing.")
-        io.write("Press Enter to continue anyway... ")
-        io.read()
+        writeLine("Warning: " .. SIGNATURES_FILE .. " is missing.", 0xFFAA00)
+        writeLine("Press Enter or tap to continue anyway...", 0xFFFFFF)
+        waitForContinue()
         return false
     end
 
@@ -158,21 +180,20 @@ function security.checkIntegrity()
 
     local signatures = safeUnserialize(sigRaw)
     if not signatures then
-        gpu.setForeground(0xFF0000)
-        print("Error: Invalid " .. SIGNATURES_FILE)
-        io.write("Press Enter to continue anyway... ")
-        io.read()
+        writeLine("Error: Invalid " .. SIGNATURES_FILE, 0xFF0000)
+        writeLine("Press Enter or tap to continue anyway...", 0xFFFFFF)
+        waitForContinue()
         return false
     end
 
     local errors = 0
 
     for path, expectedHash in pairs(signatures) do
-        io.write(" " .. fs.name(path) .. " ")
+        local label = " " .. fs.name(path) .. " "
+        local status, color = "[OK]", 0x00FF00
 
         if not fs.exists(path) then
-            gpu.setForeground(0xFF0000)
-            print("[MISSING]")
+            status, color = "[MISSING]", 0xFF0000
             errors = errors + 1
         else
             local f = io.open(path, "rb")
@@ -180,30 +201,31 @@ function security.checkIntegrity()
             if f then f:close() end
 
             if not content then
-                gpu.setForeground(0xFF0000)
-                print("[READ ERROR]")
+                status, color = "[READ ERROR]", 0xFF0000
                 errors = errors + 1
             else
                 local cleanContent = content:gsub("\r", ""):gsub("%s+$", "")
                 local actualHash = sha256.hex(cleanContent)
-                if actualHash == expectedHash then
-                    gpu.setForeground(0x00FF00)
-                    print("[OK]")
-                else
-                    gpu.setForeground(0xFF0000)
-                    print("[MODIFIED/MISMATCH]")
+                if actualHash ~= expectedHash then
+                    status, color = "[MODIFIED/MISMATCH]", 0xFF0000
                     errors = errors + 1
                 end
             end
         end
+
         gpu.setForeground(0xFFFFFF)
+        gpu.set(1, row, label)
+        gpu.setForeground(color)
+        gpu.set(1 + #label, row, status)
+        nextRow()
     end
 
     if errors > 0 then
-        print("\n" .. errors .. " integrity violation(s) found.")
-        print("System may be compromised.")
-        io.write("Press Enter to continue anyway... ")
-        io.read()
+        nextRow()
+        writeLine(errors .. " integrity violation(s) found.", 0xFF0000)
+        writeLine("System may be compromised.", 0xFF0000)
+        writeLine("Press Enter or tap to continue anyway...", 0xFFFFFF)
+        waitForContinue()
         return false
     end
 
@@ -218,7 +240,6 @@ function security.bootLogin()
     local fails = 0
     while true do
         local ix, iy = drawBox("Protected Boot", "Enter Password:", false)
-        term.setCursor(ix, iy)
 
         local input = readPassword(ix, iy)
 
@@ -239,11 +260,9 @@ function security.enableProtection()
 
     while true do
         local ix, iy = drawBox("Security Setup", "Create Password:", false)
-        term.setCursor(ix, iy)
         local p1 = readPassword(ix, iy)
 
         local ix2, iy2 = drawBox("Security Setup", "Confirm Password:", false)
-        term.setCursor(ix2, iy2)
         local p2 = readPassword(ix2, iy2)
 
         if p1 == p2 and #p1 > 0 then
@@ -268,7 +287,6 @@ function security.disableProtection()
     local attempts = 0
     while attempts < 3 do
         local ix, iy = drawBox("Security Check", "Enter current password:", false)
-        term.setCursor(ix, iy)
         local input = readPassword(ix, iy)
 
         if verifyPassword(cfg, input) then

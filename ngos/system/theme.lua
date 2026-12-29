@@ -1,6 +1,7 @@
 local component = require("component")
 local fs = require("filesystem")
-local serialization = require("serialization")
+local okCfg, cfgLib = pcall(require, "cfg")
+if not okCfg then cfgLib = dofile("/ngos/lib/cfg.lua") end
 local gpu = component.gpu
 
 local theme = {}
@@ -26,7 +27,7 @@ function theme.load()
         if f then
             local raw = f:read("*a")
             f:close()
-            local ok, data = pcall(serialization.unserialize, raw)
+            local ok, data = pcall(cfgLib.decode, raw)
             if ok and type(data) == "table" then
                 cfg = data
             end
@@ -48,7 +49,7 @@ end
 function theme.save(newName, newQuality)
     local f = io.open("/etc/theme.cfg", "w")
     if f then
-        f:write(serialization.serialize({ name = newName, quality = newQuality }))
+        f:write(cfgLib.encode({ name = newName, quality = newQuality }))
         f:close()
     end
     theme.load()

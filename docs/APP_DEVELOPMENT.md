@@ -190,3 +190,42 @@ while true do
     end
 end
 ```
+
+---
+
+## v2.0.0 Additions
+
+### App Lifecycle Hooks
+In addition to `ngos.onClose(fn)`, apps can register optional minimize/restore hooks:
+
+```lua
+ngos.onBackground(function()
+    -- Called when minimized (_) or replaced by another app
+end)
+
+ngos.onForeground(function()
+    -- Called when restored from the Task Switcher (^)
+end)
+```
+
+All hooks run inside `pcall`, so errors won't crash the kernel.
+
+### Native Event Library & Shared `_G`
+- Under Fast Boot, NgOS loads **`/ngos/lib/event.lua`** with the standard OpenOS API (`handlers`, `register`, `listen`, `ignore`, `cancel`, `timer`, `pull`, `pullFiltered`, `pullMultiple`, `push`, `onError`) plus `event.nextTimeout()`.
+- `Ctrl+Alt+C` pushes an `"interrupted"` event instead of terminating NgOS back to OpenOS.
+- Errors inside `event.onError` are routed to the kernel instead of silently written to `/tmp/event.log`.
+- **Shared `_G`:** NgOS keeps `_G` shared across apps for compatibility with existing OpenOS code. Still prefer `local` variables to avoid name collisions.
+
+### Lean Config Layer (`/ngos/lib/cfg.lua`)
+For small config/state tables, prefer NgOS's built-in sandboxed serializer instead of pulling OpenOS `serialization` into RAM:
+
+```lua
+local cfg = require("cfg")
+local text = cfg.encode({ volume = 80, muted = false })
+local data, err = cfg.decode(text)
+```
+
+OpenOS `require("serialization")` remains untouched on disk for apps that specifically need it.
+
+### Lazy-Loaded OpenOS CLI Modules
+Under Fast Boot, `io.open()` and `filesystem` no longer preload `shell`, and `tty` is only bound if your app explicitly calls `require("tty")` (or `require("term")` / writes to `io.stdout`). Apps that draw directly with `gpu.set` stay much lighter in RAM.

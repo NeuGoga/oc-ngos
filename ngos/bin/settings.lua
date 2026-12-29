@@ -10,9 +10,46 @@ local themeLib = _G.ngos.themeLib
 
 local currentStyle = themeLib.currentName or "dark"
 local currentQuality = themeLib.currentQuality or "low"
+local fastBootMsg = nil
+local fastBootMsgErr = false
 
 local hitboxes = {}
 local draw
+
+local function getBootMode()
+    local f = io.open("/init.lua", "rb")
+    if not f then return "stock" end
+    local head = f:read(32) or ""
+    f:close()
+    if head:sub(1, 17) == "-- NgOS Fast Boot" then return "fastboot" end
+    if head:sub(1, 18) == "-- NgOS Init Guard" then return "guard" end
+    return "stock"
+end
+
+local function runInitGuard(cmd)
+    if not fs.exists("/ngos/bin/init_guard.lua") then
+        fastBootMsg = "init_guard.lua missing!"
+        fastBootMsgErr = true
+        return
+    end
+    local fn, err = loadfile("/ngos/bin/init_guard.lua")
+    if not fn then
+        fastBootMsg = "Load error: " .. tostring(err)
+        fastBootMsgErr = true
+        return
+    end
+    local ok, res, msg = pcall(fn, cmd, "quiet")
+    if not ok then
+        fastBootMsg = tostring(res)
+        fastBootMsgErr = true
+    elseif not res then
+        fastBootMsg = tostring(msg or "Failed")
+        fastBootMsgErr = true
+    else
+        fastBootMsg = tostring(msg or "Updated! Reboot to apply.")
+        fastBootMsgErr = false
+    end
+end
 
 local function changeTheme(newStyle, newQuality)
     themeLib.save(newStyle, newQuality)
@@ -107,7 +144,51 @@ draw = function()
         gpu.set(nx, 12, "[High (Requires T3 Screen)]")
     end
 
-    drawButton(3, 15, "Reboot PC", false, function()
+    local bootMode = getBootMode()
+    local bootLabel = (bootMode == "fastboot") and "Enabled" or ((bootMode == "guard") and "Guard Only" or "Disabled")
+    gpu.setBackground(T.bg)
+    gpu.setForeground(T.text)
+    gpu.set(3, 14, "4. Fast Boot (Status: " .. bootLabel .. ")")
+
+    local compact = (w < 56)
+    local bx = 4
+    if bootMode == "fastboot" then
+        bx = drawButton(bx, 15, compact and "Update" or "Update Fast Boot", true, function()
+            runInitGuard("fastboot")
+            draw()
+        end)
+        bx = drawButton(bx, 15, compact and "Disable" or "Disable Fast Boot", false, function()
+            runInitGuard("uninstall")
+            draw()
+        end)
+    else
+        bx = drawButton(bx, 15, compact and "Enable" or "Enable Fast Boot", false, function()
+            runInitGuard("fastboot")
+            draw()
+        end)
+        if bootMode == "guard" then
+            bx = drawButton(bx, 15, compact and "Restore" or "Restore Stock", false, function()
+                runInitGuard("uninstall")
+                draw()
+            end)
+        end
+    end
+
+    if fastBootMsg then
+        gpu.setBackground(T.bg)
+        gpu.setForeground(fastBootMsgErr and T.err or T.accent)
+        local msgY = (h >= 16) and 16 or 14
+        local msgX = (h >= 16) and 4 or math.max(35, w - #fastBootMsg + 1)
+        if msgX <= w and msgY <= h then
+            gpu.set(msgX, msgY, fastBootMsg:sub(1, math.max(1, w - msgX + 1)))
+        end
+    end
+
+    local rebootLabel = compact and "Reboot" or "Reboot PC"
+    local rebootW = #rebootLabel + 2
+    local rebootX = (h >= 18) and 3 or math.max(bx, w - rebootW)
+    local rebootY = (h >= 18) and 18 or 15
+    drawButton(rebootX, rebootY, rebootLabel, false, function()
         gpu.setBackground(0x000000)
         gpu.fill(1, 1, w, h, " ")
         computer.shutdown(true)
