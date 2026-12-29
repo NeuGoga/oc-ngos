@@ -11,6 +11,8 @@
     ["/ngos/bin/settings.lua"] = "https://raw.githubusercontent.com/NeuGoga/oc-ngos/main/ngos/bin/settings.lua",
     ["/ngos/bin/store.lua"] = "https://raw.githubusercontent.com/NeuGoga/oc-ngos/main/ngos/bin/store.lua",
     ["/ngos/bin/updater.lua"] = "https://raw.githubusercontent.com/NeuGoga/oc-ngos/main/ngos/bin/updater.lua",
+    ["/ngos/bin/watchdog.lua"] = "https://raw.githubusercontent.com/NeuGoga/oc-ngos/main/ngos/bin/watchdog.lua",
+    ["/ngos/bin/init_guard.lua"] = "https://raw.githubusercontent.com/NeuGoga/oc-ngos/main/ngos/bin/init_guard.lua",
     ["/etc/signatures.tbl"] = "https://raw.githubusercontent.com/NeuGoga/oc-ngos/main/etc/signatures.tbl"
   },
   hashes = {
@@ -20,10 +22,12 @@
     ["/ngos/lib/sha256.lua"] = "36aed7ebd1315a2312d6c50412bb83efc21f86054ea3195d965ab3106431f120",
     ["/ngos/lib/http.lua"] = "2ac57dbe8ac970617e42cc7dca2d8cd5027ae7839af298f09b350f679387c350",
     ["/ngos/bin/desktop.lua"] = "14fe45d501513c94817bb698d5b78a54c50e9677bc6d53854bb4e61321f806dd",
-    ["/ngos/bin/gen_digest.lua"] = "e212e145559b48af462388a60ea89b0c89dbdf5823df56d5a20695200c9285a7",
+    ["/ngos/bin/gen_digest.lua"] = "b83b0087a100ce94982ee152e6bc15a30168b8f976e19fe77b74cbe7fe1a6bb8",
     ["/ngos/bin/settings.lua"] = "ace310789bd23938af9e34816a7fb0d52b9ecba4126d9e4777f5cb3b8a49b7d3",
     ["/ngos/bin/store.lua"] = "e0364beb0a5ac0bcddc289b60e78533f534df75e38fb87a6f550b4f6bc7def69",
     ["/ngos/bin/updater.lua"] = "fe3806ddbd0a5c08e545b83aa8c589ed2c16d2c83d658b50a178c1b765b7fda3",
-    ["/etc/signatures.tbl"] = "08f517391ddfc618423111919f0bfd4429788de56cb03582f7ba30f320b1fb4a"
+    ["/ngos/bin/watchdog.lua"] = "c840829a025985aac6ec5604ce6cfb171bd8536c03de174cf30506fe140dfef1",
+    ["/ngos/bin/init_guard.lua"] = "e084be42ade35b27564ffba2f3119c73793a54390c0a37f19952e72c74f2de06",
+    ["/etc/signatures.tbl"] = "b5c0779871d61090dcc430447e9899b1fff785bb79930b9cd35af125810d6efb"
   }
 }

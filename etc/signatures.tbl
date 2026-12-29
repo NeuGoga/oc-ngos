@@ -4,10 +4,12 @@
     ["/ngos/bin/updater.lua"]="fe3806ddbd0a5c08e545b83aa8c589ed2c16d2c83d658b50a178c1b765b7fda3",
     ["/ngos/system/security.lua"]="490511b3e6c7286a334e5aeaaea969d48147b4e73c417277069f6469aaf2aa6b",
     ["/ngos/bin/store.lua"]="e0364beb0a5ac0bcddc289b60e78533f534df75e38fb87a6f550b4f6bc7def69",
-    ["/ngos/bin/gen_digest.lua"]="e212e145559b48af462388a60ea89b0c89dbdf5823df56d5a20695200c9285a7",
+    ["/ngos/bin/gen_digest.lua"]="b83b0087a100ce94982ee152e6bc15a30168b8f976e19fe77b74cbe7fe1a6bb8",
     ["/ngos/bin/settings.lua"]="ace310789bd23938af9e34816a7fb0d52b9ecba4126d9e4777f5cb3b8a49b7d3",
     ["/ngos/system/kernel.lua"]="d15089ed808ad5385a57de42971ab9819ecacb1d6b9336bb677dfa04cbbdb3e9",
     ["/ngos/system/theme.lua"]="80fa77d3844ffc882691c0a08612f2f42f15845c44623bda2a1379306dfa7db2",
     ["/ngos/bin/desktop.lua"]="14fe45d501513c94817bb698d5b78a54c50e9677bc6d53854bb4e61321f806dd",
+    ["/ngos/bin/watchdog.lua"]="c840829a025985aac6ec5604ce6cfb171bd8536c03de174cf30506fe140dfef1",
+    ["/ngos/bin/init_guard.lua"]="e084be42ade35b27564ffba2f3119c73793a54390c0a37f19952e72c74f2de06",
     ["/home/.shrc"]="cd3de4611369ae0f722914af13505ae386921697889749f177cb3171b83e0a63"
 }

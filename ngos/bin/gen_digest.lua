@@ -23,7 +23,9 @@ local criticalFiles = {
     "/ngos/bin/updater.lua",
     "/ngos/bin/gen_digest.lua",
     "/ngos/lib/sha256.lua",
-    "/ngos/lib/http.lua"
+    "/ngos/lib/http.lua",
+    "/ngos/bin/watchdog.lua",
+    "/ngos/bin/init_guard.lua"
 }
 
 gpu.setBackground(0x000000)
