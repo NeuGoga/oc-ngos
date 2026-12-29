@@ -6,7 +6,7 @@
     ["/ngos/bin/store.lua"]="e0364beb0a5ac0bcddc289b60e78533f534df75e38fb87a6f550b4f6bc7def69",
     ["/ngos/bin/gen_digest.lua"]="e212e145559b48af462388a60ea89b0c89dbdf5823df56d5a20695200c9285a7",
     ["/ngos/bin/settings.lua"]="ace310789bd23938af9e34816a7fb0d52b9ecba4126d9e4777f5cb3b8a49b7d3",
-    ["/ngos/system/kernel.lua"]="2687a0ce50b86e7c0f5a45234019c571ee451777e86685eaf166ab27e04b7fbe",
+    ["/ngos/system/kernel.lua"]="d15089ed808ad5385a57de42971ab9819ecacb1d6b9336bb677dfa04cbbdb3e9",
     ["/ngos/system/theme.lua"]="80fa77d3844ffc882691c0a08612f2f42f15845c44623bda2a1379306dfa7db2",
     ["/ngos/bin/desktop.lua"]="14fe45d501513c94817bb698d5b78a54c50e9677bc6d53854bb4e61321f806dd",
     ["/home/.shrc"]="cd3de4611369ae0f722914af13505ae386921697889749f177cb3171b83e0a63"

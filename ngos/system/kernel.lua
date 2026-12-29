@@ -6,11 +6,26 @@ local computer = require("computer")
 local component = require("component")
 local fs = require("filesystem")
 local serialization = require("serialization")
+local realEvent = require("event")
 
 local gpu = component.gpu
 local w, h = gpu.getResolution()
 
 _G.ngos = {}
+
+local RESERVE_BYTES = 8192
+local LOW_MEM_THRESHOLD = 16384
+local MSG_OOM = "Out of memory"
+local MSG_LOW_MEM = "App stopped: low memory"
+local emergencyReserve = string.rep(" ", RESERVE_BYTES)
+
+local function restoreReserve()
+    if not emergencyReserve then
+        pcall(function()
+            emergencyReserve = string.rep(" ", RESERVE_BYTES)
+        end)
+    end
+end
 
 local function loadOSVersion()
     if fs.exists("/etc/os.info") then
@@ -44,10 +59,13 @@ local activeProcess = nil
 local isTaskSwitcherOpen = false
 local desktopRoutine = nil
 local overlayDirty = true
+local inCrashScreen = false
+local lowMemTicks = 0
+local pendingSysBgError = nil
 
 local function getAppName(path)
     local parts = {}
-    for part in path:gmatch("[^/]+") do
+    for part in tostring(path or ""):gmatch("[^/]+") do
         table.insert(parts, part)
     end
 
@@ -60,7 +78,45 @@ local function getAppName(path)
     return fileName:gsub("%.lua$", "")
 end
 
+local function findProcessByPid(pid)
+    for _, p in ipairs(processes) do
+        if p.pid == pid then
+            return p
+        end
+    end
+    return nil
+end
+
+local function cleanupProcess(proc)
+    if not proc or proc.cleaned then return end
+    proc.cleaned = true
+    proc.alive = false
+
+    if proc.onCloseHooks then
+        for _, fn in ipairs(proc.onCloseHooks) do
+            pcall(fn)
+        end
+        proc.onCloseHooks = {}
+    end
+
+    if proc.timers then
+        for id in pairs(proc.timers) do
+            pcall(realEvent.cancel, id)
+        end
+        proc.timers = {}
+    end
+
+    if proc.listeners then
+        for _, entry in ipairs(proc.listeners) do
+            pcall(realEvent.ignore, entry.name, entry.wrapped)
+        end
+        proc.listeners = {}
+    end
+end
+
 local function killProcess(proc)
+    if not proc then return end
+    cleanupProcess(proc)
     for i, p in ipairs(processes) do
         if p == proc then
             table.remove(processes, i)
@@ -74,8 +130,158 @@ local function killProcess(proc)
 end
 
 local function clearScreen()
-    gpu.setBackground(_G.ngos.theme.bg)
-    gpu.fill(1, 1, w, h, " ")
+    pcall(function()
+        gpu.setBackground(_G.ngos.theme.bg)
+        gpu.fill(1, 1, w, h, " ")
+    end)
+end
+
+local function showCrashScreen(heading, err)
+    if inCrashScreen then return end
+    inCrashScreen = true
+    emergencyReserve = nil
+
+    local okMsg, msg = pcall(tostring, err)
+    if not okMsg or not msg or msg == "" then
+        msg = MSG_OOM
+    end
+
+    pcall(function()
+        w, h = gpu.getResolution()
+        local errBg = (_G.ngos.theme and _G.ngos.theme.err) or 0xCC0000
+        local errFg = (_G.ngos.theme and _G.ngos.theme.white) or 0xFFFFFF
+        gpu.setBackground(errBg)
+        gpu.fill(1, 1, w, h, " ")
+        gpu.setForeground(errFg)
+        gpu.set(2, 2, tostring(heading or "Error"))
+
+        local maxW = math.max(10, w - 4)
+        local row = 4
+        local pos = 1
+        while pos <= #msg and row <= h - 3 do
+            local chunk = msg:sub(pos, pos + maxW - 1)
+            local nl = chunk:find("\n", 1, true)
+            if nl then
+                chunk = chunk:sub(1, nl - 1)
+                pos = pos + nl
+            else
+                pos = pos + maxW
+            end
+            gpu.set(2, row, chunk)
+            row = row + 1
+        end
+
+        if h >= 3 then
+            gpu.set(2, h - 1, "Tap screen or press any key to continue...")
+        end
+    end)
+
+    local deadline = computer.uptime() + 3
+    while computer.uptime() < deadline do
+        local okPull, ev = pcall(computer.pullSignal, 0.25)
+        if okPull and (ev == "touch" or ev == "key_down") then
+            break
+        end
+    end
+
+    inCrashScreen = false
+end
+
+local function makeAppEvent(proc)
+    local proxy = {}
+
+    local function wrap(fn)
+        return function(...)
+            if not proc.alive then return end
+            local ok, err = pcall(fn, ...)
+            if not ok and proc.alive then
+                proc.bgError = err
+                proc.alive = false
+                pcall(computer.pushSignal, "ngos_bg_crash", proc.pid)
+            end
+        end
+    end
+
+    function proxy.timer(interval, fn, times)
+        if not proc.alive or type(fn) ~= "function" then return nil end
+        local remaining = (times == nil) and 1 or times
+        local id
+        local wrapped = function(...)
+            if not proc.alive then
+                if id then
+                    proc.timers[id] = nil
+                    pcall(realEvent.cancel, id)
+                end
+                return
+            end
+            if remaining ~= math.huge then
+                remaining = remaining - 1
+                if remaining <= 0 and id then
+                    proc.timers[id] = nil
+                end
+            end
+            local ok, err = pcall(fn, ...)
+            if not ok and proc.alive then
+                proc.bgError = err
+                proc.alive = false
+                pcall(computer.pushSignal, "ngos_bg_crash", proc.pid)
+            end
+        end
+        id = realEvent.timer(interval, wrapped, times)
+        if id then
+            proc.timers[id] = true
+        end
+        return id
+    end
+
+    function proxy.cancel(id)
+        if id ~= nil then
+            proc.timers[id] = nil
+        end
+        return realEvent.cancel(id)
+    end
+
+    function proxy.listen(name, fn)
+        if not proc.alive or type(fn) ~= "function" then return false end
+        for _, entry in ipairs(proc.listeners) do
+            if entry.name == name and entry.orig == fn then
+                return false
+            end
+        end
+        local wrapped = wrap(fn)
+        local ok = realEvent.listen(name, wrapped)
+        if ok then
+            table.insert(proc.listeners, { name = name, orig = fn, wrapped = wrapped })
+        end
+        return ok
+    end
+
+    function proxy.ignore(name, fn)
+        for i, entry in ipairs(proc.listeners) do
+            if entry.name == name and entry.orig == fn then
+                table.remove(proc.listeners, i)
+                return realEvent.ignore(name, entry.wrapped)
+            end
+        end
+        return realEvent.ignore(name, fn)
+    end
+
+    return setmetatable(proxy, {
+        __index = function(_, k)
+            return realEvent[k]
+        end,
+        __newindex = function(t, k, v)
+            if k == "onError" then return end
+            rawset(t, k, v)
+        end
+    })
+end
+
+local prevOnError = realEvent.onError
+realEvent.onError = function(message)
+    if inCrashScreen then return end
+    pendingSysBgError = message
+    pcall(computer.pushSignal, "ngos_sys_bg_crash")
 end
 
 local function refreshCurrent()
@@ -161,13 +367,68 @@ local function loadDesktop()
     return coroutine.create(fn)
 end
 
+local function recoverDesktop()
+    clearScreen()
+    if not desktopRoutine or coroutine.status(desktopRoutine) == "dead" then
+        desktopRoutine = loadDesktop()
+        if desktopRoutine then
+            local ok, err = coroutine.resume(desktopRoutine)
+            if not ok then
+                showCrashScreen("Desktop Error", err)
+            end
+        end
+    else
+        local ok, err = coroutine.resume(desktopRoutine, "refresh")
+        if not ok then
+            showCrashScreen("Desktop Error", err)
+            desktopRoutine = loadDesktop()
+            if desktopRoutine then
+                coroutine.resume(desktopRoutine)
+            end
+        end
+    end
+    overlayDirty = true
+    restoreReserve()
+end
+
 local function launchApp(path)
     local myPid = pidCounter
     pidCounter = pidCounter + 1
 
+    local proc = {
+        pid = myPid,
+        routine = nil,
+        path = path,
+        alive = true,
+        cleaned = false,
+        timers = {},
+        listeners = {},
+        onCloseHooks = {},
+        bgError = nil
+    }
+
+    local eventProxy = makeAppEvent(proc)
+    local appRequire = function(mod)
+        if mod == "event" then
+            return eventProxy
+        end
+        return require(mod)
+    end
+
+    local appNgos = setmetatable({
+        onClose = function(fn)
+            if type(fn) == "function" then
+                table.insert(proc.onCloseHooks, fn)
+            end
+        end
+    }, {
+        __index = _G.ngos,
+        __newindex = _G.ngos
+    })
+
     local env = setmetatable({
         _G = _G,
-        require = require,
+        require = appRequire,
         os = os,
         io = io,
         table = table,
@@ -175,7 +436,7 @@ local function launchApp(path)
         string = string,
         component = component,
         computer = computer,
-        ngos = _G.ngos
+        ngos = appNgos
     }, {
         __index = _G
     })
@@ -183,30 +444,44 @@ local function launchApp(path)
     local fn, err = loadfile(path, "t", env)
 
     if not fn then
+        cleanupProcess(proc)
         return nil, err
     end
 
-    local proc = {
-        pid = myPid,
-        routine = coroutine.create(fn),
-        path = path
-    }
+    proc.routine = coroutine.create(fn)
     table.insert(processes, proc)
     return proc
 end
 
 desktopRoutine = loadDesktop()
-
 clearScreen()
 
 if desktopRoutine then
     local ok, err = coroutine.resume(desktopRoutine)
     if not ok then
-        gpu.set(1, 1, "Desktop Error: " .. tostring(err))
+        showCrashScreen("Desktop Error", err)
     end
 end
 
-while true do
+local function stepKernel()
+    local freeMem = computer.freeMemory()
+    if freeMem and freeMem < LOW_MEM_THRESHOLD then
+        lowMemTicks = lowMemTicks + 1
+        if lowMemTicks >= 2 then
+            lowMemTicks = 0
+            local culprit = activeProcess or processes[#processes]
+            if culprit then
+                local appName = getAppName(culprit.path)
+                killProcess(culprit)
+                showCrashScreen(MSG_LOW_MEM, appName .. " exceeded available memory.")
+                recoverDesktop()
+                return
+            end
+        end
+    else
+        lowMemTicks = 0
+    end
+
     if overlayDirty then
         drawOverlay()
     end
@@ -216,9 +491,34 @@ while true do
     local ev = eventData[1]
     local handled = false
 
-    if ev == "screen_resized" then
+    if ev == "ngos_bg_crash" then
+        local proc = findProcessByPid(eventData[2])
+        if proc then
+            local appName = getAppName(proc.path)
+            local err = proc.bgError or "Background callback error"
+            killProcess(proc)
+            showCrashScreen("App Crashed (" .. appName .. ")", err)
+            recoverDesktop()
+        end
+        handled = true
+
+    elseif ev == "ngos_sys_bg_crash" then
+        local err = pendingSysBgError or "System callback error"
+        pendingSysBgError = nil
+        if activeProcess then
+            local appName = getAppName(activeProcess.path)
+            killProcess(activeProcess)
+            showCrashScreen("Background Error (" .. appName .. ")", err)
+        else
+            showCrashScreen("Background Error", err)
+        end
+        recoverDesktop()
+        handled = true
+
+    elseif ev == "screen_resized" then
         w, h = gpu.getResolution()
         overlayDirty = true
+
     elseif ev == "touch" then
         local x, y = eventData[3], eventData[4]
 
@@ -259,20 +559,12 @@ while true do
         elseif y == 1 then
             if x == w and activeProcess then
                 killProcess(activeProcess)
-                clearScreen()
-                if desktopRoutine then
-                    coroutine.resume(desktopRoutine, "refresh")
-                end
-                overlayDirty = true
+                recoverDesktop()
                 handled = true
 
             elseif x == w - 1 and activeProcess then
                 activeProcess = nil
-                clearScreen()
-                if desktopRoutine then
-                    coroutine.resume(desktopRoutine, "refresh")
-                end
-                overlayDirty = true
+                recoverDesktop()
                 handled = true
 
             elseif x == w and not activeProcess and #processes > 0 then
@@ -291,29 +583,15 @@ while true do
 
             local ok, err = coroutine.resume(activeProcess.routine)
             if not ok then
-                gpu.setBackground(_G.ngos.theme.err)
-                gpu.fill(1, 1, w, h, " ")
-                gpu.setForeground(_G.ngos.theme.white)
-                gpu.set(1, 1, "Launch Error: " .. tostring(err))
-                os.sleep(3)
+                local appName = getAppName(activeProcess.path)
                 killProcess(activeProcess)
-                clearScreen()
-                if desktopRoutine then
-                    coroutine.resume(desktopRoutine, "refresh")
-                end
+                showCrashScreen("Launch Error (" .. appName .. ")", err)
+                recoverDesktop()
             end
             overlayDirty = true
         elseif launchErr then
-            gpu.setBackground(_G.ngos.theme.err)
-            gpu.fill(1, 1, w, h, " ")
-            gpu.setForeground(_G.ngos.theme.white)
-            gpu.set(1, 1, "Load Error: " .. tostring(launchErr))
-            os.sleep(2)
-            clearScreen()
-            if desktopRoutine then
-                coroutine.resume(desktopRoutine, "refresh")
-            end
-            overlayDirty = true
+            showCrashScreen("Load Error", launchErr)
+            recoverDesktop()
         end
         handled = true
     end
@@ -324,27 +602,37 @@ while true do
 
             if not ok or coroutine.status(activeProcess.routine) == "dead" then
                 if not ok then
-                    gpu.setBackground(themeLib.colors.err)
-                    gpu.fill(1, 1, w, h, " ")
-                    gpu.setForeground(themeLib.colors.white)
-                    gpu.set(1, 1, "App Crashed: " .. tostring(err))
-                    os.sleep(3)
+                    local appName = getAppName(activeProcess.path)
+                    killProcess(activeProcess)
+                    showCrashScreen("App Crashed (" .. appName .. ")", err)
+                else
+                    killProcess(activeProcess)
                 end
-                killProcess(activeProcess)
-                clearScreen()
-                if desktopRoutine then
-                    coroutine.resume(desktopRoutine, "refresh")
-                end
+                recoverDesktop()
+            else
+                overlayDirty = true
             end
-            overlayDirty = true
         else
             if desktopRoutine then
                 local ok, err = coroutine.resume(desktopRoutine, table.unpack(eventData))
                 if not ok then
-                    gpu.set(1, 1, "Desktop Error: " .. tostring(err))
+                    showCrashScreen("Desktop Error", err)
+                    recoverDesktop()
                 end
                 overlayDirty = true
             end
         end
+    end
+end
+
+while true do
+    local ok, err = pcall(stepKernel)
+    if not ok then
+        emergencyReserve = nil
+        if activeProcess then
+            killProcess(activeProcess)
+        end
+        showCrashScreen("Kernel Error", err)
+        pcall(recoverDesktop)
     end
 end
