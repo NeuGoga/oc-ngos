@@ -43,11 +43,31 @@ local function drawDesktop()
     gpu.setForeground(T.headerText)
     gpu.set(2, 1, "NgOS " .. tostring(_G.ngos.version))
 
-    gpu.setForeground(T.gray)
+    local titleStr = "NgOS " .. tostring(_G.ngos.version)
+    local titleEnd = 2 + #titleStr
     local timeStr = os.date("%H:%M")
     local clockX = math.max(2, w - #timeStr - 3)
-    if clockX > 2 + #("NgOS " .. tostring(_G.ngos.version)) then
+    if clockX > titleEnd then
+        gpu.setForeground(T.gray)
         gpu.set(clockX, 1, timeStr)
+    end
+
+    local totalMem = computer.totalMemory() or 0
+    local freeMem = computer.freeMemory() or 0
+    if totalMem > 0 and clockX > titleEnd + 4 then
+        local usedKB = math.floor(math.max(0, totalMem - freeMem) / 1024)
+        local totalKB = math.floor(totalMem / 1024)
+        local ramStr = string.format("RAM %d/%dK", usedKB, totalKB)
+        local ramX = clockX - #ramStr - 2
+        if ramX <= titleEnd + 1 then
+            ramStr = string.format("%d/%dK", usedKB, totalKB)
+            ramX = clockX - #ramStr - 2
+        end
+        if ramX > titleEnd + 1 then
+            local freeRatio = freeMem / totalMem
+            gpu.setForeground(freeRatio < 0.10 and T.err or (freeRatio < 0.25 and T.warn or T.gray))
+            gpu.set(ramX, 1, ramStr)
+        end
     end
 
     local startX = 4

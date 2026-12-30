@@ -43,6 +43,7 @@ _G.ngos = {}
 
 local RESERVE_BYTES = 8192
 local LOW_MEM_THRESHOLD = 16384
+local LOW_MEM_CONFIRM_TICKS = 12
 local MSG_OOM = "Out of memory"
 local MSG_LOW_MEM = "App stopped: low memory"
 local emergencyReserve = string.rep(" ", RESERVE_BYTES)
@@ -320,10 +321,35 @@ realEvent.onError = function(message)
     pcall(computer.pushSignal, "ngos_sys_bg_crash")
 end
 
+local function formatRamText()
+    local total = computer.totalMemory() or 0
+    local free = computer.freeMemory() or 0
+    if total <= 0 then
+        return "RAM " .. tostring(math.floor(free / 1024)) .. "K free", 1
+    end
+    local usedKB = math.floor(math.max(0, total - free) / 1024)
+    local totalKB = math.floor(total / 1024)
+    local freeRatio = free / total
+    return string.format("RAM %d/%dK", usedKB, totalKB), freeRatio
+end
+
+local recoverDesktop
+
 local function refreshCurrent()
     clearScreen()
     if activeProcess then
-        coroutine.resume(activeProcess.routine, "refresh")
+        local ok, err = coroutine.resume(activeProcess.routine, "refresh")
+        if not ok or coroutine.status(activeProcess.routine) == "dead" then
+            if not ok then
+                local appName = getAppName(activeProcess.path)
+                killProcess(activeProcess)
+                showCrashScreen("App Crashed (" .. appName .. ")", err)
+            else
+                killProcess(activeProcess)
+            end
+            recoverDesktop()
+            return
+        end
     elseif desktopRoutine then
         coroutine.resume(desktopRoutine, "refresh")
     end
@@ -349,7 +375,7 @@ local function drawOverlay()
 
     if isTaskSwitcherOpen then
         local boxW = math.min(24, w)
-        local boxH = #processes + 2
+        local boxH = #processes + 3
         local startX = math.max(1, math.floor((w - boxW) / 2))
         local startY = math.max(1, math.floor((h - boxH) / 2))
 
@@ -377,6 +403,16 @@ local function drawOverlay()
             gpu.setForeground(T.warn)
             gpu.set(startX + boxW - 2, lineY, "x")
         end
+
+        local ramText, freeRatio = formatRamText()
+        if #ramText > boxW - 2 then
+            ramText = ramText:sub(1, math.max(1, boxW - 2))
+        end
+        gpu.setBackground(T.header)
+        gpu.setForeground(freeRatio < 0.10 and T.err or (freeRatio < 0.25 and T.warn or T.gray))
+        local ramY = startY + boxH - 1
+        local ramX = startX + math.max(1, math.floor((boxW - #ramText) / 2))
+        gpu.set(ramX, ramY, ramText)
     end
     overlayDirty = false
 end
@@ -403,7 +439,7 @@ local function loadDesktop()
     return coroutine.create(fn)
 end
 
-local function recoverDesktop()
+recoverDesktop = function()
     clearScreen()
     if not desktopRoutine or coroutine.status(desktopRoutine) == "dead" then
         desktopRoutine = loadDesktop()
@@ -512,17 +548,25 @@ if desktopRoutine then
 end
 
 local function stepKernel()
+    -- OpenComputers strips collectgarbage() and runs GC automatically every ~10 yields.
+    -- Require LOW_MEM_CONFIRM_TICKS consecutive low readings before killing an app so
+    -- uncollected garbage has a chance to sweep first.
     local freeMem = computer.freeMemory()
     if freeMem and freeMem < LOW_MEM_THRESHOLD then
         lowMemTicks = lowMemTicks + 1
-        if lowMemTicks >= 2 then
+        if lowMemTicks >= LOW_MEM_CONFIRM_TICKS then
             lowMemTicks = 0
             local culprit = activeProcess or processes[#processes]
             if culprit then
                 local appName = getAppName(culprit.path)
                 killProcess(culprit)
                 showCrashScreen(MSG_LOW_MEM, appName .. " exceeded available memory.")
-                recoverDesktop()
+                if activeProcess then
+                    refreshCurrent()
+                else
+                    recoverDesktop()
+                end
+                restoreReserve()
                 return
             end
         end
@@ -534,7 +578,7 @@ local function stepKernel()
         drawOverlay()
     end
 
-    local timeout = activeProcess and 0.05 or 1.0
+    local timeout = (activeProcess or lowMemTicks > 0) and 0.05 or 1.0
     if realEvent.nextTimeout then
         local nextT = realEvent.nextTimeout() - computer.uptime()
         if nextT < 0 then nextT = 0 end
@@ -551,7 +595,12 @@ local function stepKernel()
             local err = proc.bgError or "Background callback error"
             killProcess(proc)
             showCrashScreen("App Crashed (" .. appName .. ")", err)
-            recoverDesktop()
+            if activeProcess then
+                refreshCurrent()
+            else
+                recoverDesktop()
+            end
+            restoreReserve()
         end
         handled = true
 
@@ -565,7 +614,12 @@ local function stepKernel()
         else
             showCrashScreen("Background Error", err)
         end
-        recoverDesktop()
+        if activeProcess then
+            refreshCurrent()
+        else
+            recoverDesktop()
+        end
+        restoreReserve()
         handled = true
 
     elseif ev == "screen_resized" then
@@ -577,7 +631,7 @@ local function stepKernel()
 
         if isTaskSwitcherOpen then
             local boxW = math.min(24, w)
-            local boxH = #processes + 2
+            local boxH = #processes + 3
             local startX = math.max(1, math.floor((w - boxW) / 2))
             local startY = math.max(1, math.floor((h - boxH) / 2))
 
