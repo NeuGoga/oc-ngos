@@ -1,5 +1,5 @@
 {
-  version = "2.0.1",
+  version = "2.0.2",
   files = {
     ["/ngos/system/boot.lua"] = "https://raw.githubusercontent.com/NeuGoga/oc-ngos/main/ngos/system/boot.lua",
     ["/ngos/system/kernel.lua"] = "https://raw.githubusercontent.com/NeuGoga/oc-ngos/main/ngos/system/kernel.lua",
@@ -20,7 +20,7 @@
   },
   hashes = {
     ["/ngos/system/boot.lua"] = "54ed9f87d71a3a5243d205bb44aaeccc3aa11bc7905da5d711467f6ce3e1415b",
-    ["/ngos/system/kernel.lua"] = "3b00f3be067d265f450d7aa67599d0c8ef6b99b14bb469e28ff1d77d4ebe2eb9",
+    ["/ngos/system/kernel.lua"] = "89eefe57cfc06265d082c2fb1e78d304d2859daa3c7e910799974714e2e3adb0",
     ["/ngos/system/security.lua"] = "49f2d76b705a0b3ab36b84fdf605456480889f40bfef769c9988283a39308282",
     ["/ngos/system/theme.lua"] = "925e9a8642a1f534778472ef9bd3a8566bc13e6dd23d66b3afbe6b91dc663a33",
     ["/ngos/lib/sha256.lua"] = "36aed7ebd1315a2312d6c50412bb83efc21f86054ea3195d965ab3106431f120",
@@ -34,6 +34,6 @@
     ["/ngos/bin/updater.lua"] = "e972fed81a3ec03e8c6a1de6217f9f285061c30a1c41c5703e25417229bc9537",
     ["/ngos/bin/watchdog.lua"] = "c840829a025985aac6ec5604ce6cfb171bd8536c03de174cf30506fe140dfef1",
     ["/ngos/bin/init_guard.lua"] = "a3b03d97eda30c8d6028adbe50a6ed70ab6ea2ec2ecb6046e83647ffe71c232e",
-    ["/etc/signatures.tbl"] = "518ff6949b74d0833b73fa2977b798e796abd9ca03afa679b7edcc4c8030edfa"
+    ["/etc/signatures.tbl"] = "a366ad07dfb1c7d0e83d86285e40930afae0fcc730e6cae476142fa3faf2a7c7"
   }
 }

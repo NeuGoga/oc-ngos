@@ -44,6 +44,10 @@ _G.ngos = {}
 local RESERVE_BYTES = 8192
 local LOW_MEM_THRESHOLD = 16384
 local LOW_MEM_CONFIRM_TICKS = 12
+local CRASH_LOG_DIR = "/var/log"
+local CRASH_LOG_PATH = "/var/log/ngos_crashes.tbl"
+local MAX_CRASH_LOGS = 20
+local MAX_CRASH_MSG_LEN = 512
 local MSG_OOM = "Out of memory"
 local MSG_LOW_MEM = "App stopped: low memory"
 local emergencyReserve = string.rep(" ", RESERVE_BYTES)
@@ -73,6 +77,7 @@ local function loadOSVersion()
 end
 
 _G.ngos.version = loadOSVersion()
+_G.ngos.crashLogPath = CRASH_LOG_PATH
 
 local themeLib = dofile("/ngos/system/theme.lua")
 themeLib.load()
@@ -173,7 +178,87 @@ local function clearScreen()
     end)
 end
 
-local function showCrashScreen(heading, err)
+local function recordCrash(heading, msg, meta)
+    local okLog = pcall(function()
+        meta = meta or {}
+        if not fs.exists(CRASH_LOG_DIR) then
+            fs.makeDirectory(CRASH_LOG_DIR)
+        end
+
+        local list = {}
+        if fs.exists(CRASH_LOG_PATH) then
+            local rf = io.open(CRASH_LOG_PATH, "r")
+            if rf then
+                local raw = rf:read("*a")
+                rf:close()
+                local decoded = cfg.decode(raw)
+                if type(decoded) == "table" then
+                    list = decoded
+                end
+            end
+        end
+
+        local errText = tostring(msg or MSG_OOM):gsub("\r", "")
+        if #errText > MAX_CRASH_MSG_LEN then
+            errText = errText:sub(1, MAX_CRASH_MSG_LEN - 3) .. "..."
+        end
+
+        local okDate, timeStr = pcall(os.date, "%H:%M:%S")
+        local okDay, dayStr = pcall(os.date, "%d/%m/%y")
+        local totalMem = computer.totalMemory() or 0
+        local freeMem = computer.freeMemory() or 0
+        local entry = {
+            id = ((list[1] and tonumber(list[1].id)) or 0) + 1,
+            app = tostring(meta.app or "System"),
+            path = meta.path and tostring(meta.path) or nil,
+            kind = tostring(meta.kind or "crash"),
+            title = tostring(heading or "Error"),
+            error = errText,
+            time = (okDate and type(timeStr) == "string") and timeStr or "??:??:??",
+            day = (okDay and type(dayStr) == "string") and dayStr or "",
+            uptime = math.floor(computer.uptime() or 0),
+            ramFreeKB = math.floor(freeMem / 1024),
+            ramTotalKB = math.floor(totalMem / 1024),
+            osVer = tostring(_G.ngos.version or "Unknown"),
+            count = 1
+        }
+
+        local latest = list[1]
+        if type(latest) == "table" and
+           latest.app == entry.app and
+           latest.kind == entry.kind and
+           latest.error == entry.error then
+            latest.count = (tonumber(latest.count) or 1) + 1
+            latest.time = entry.time
+            latest.day = entry.day
+            latest.uptime = entry.uptime
+            latest.ramFreeKB = entry.ramFreeKB
+            latest.ramTotalKB = entry.ramTotalKB
+            latest.osVer = entry.osVer
+        else
+            table.insert(list, 1, entry)
+            while #list > MAX_CRASH_LOGS do
+                table.remove(list)
+            end
+        end
+
+        local tmpPath = CRASH_LOG_PATH .. ".tmp"
+        local wf = io.open(tmpPath, "w")
+        if wf then
+            wf:write(cfg.encode(list))
+            wf:close()
+            if fs.exists(CRASH_LOG_PATH) then
+                fs.remove(CRASH_LOG_PATH)
+            end
+            if not fs.rename(tmpPath, CRASH_LOG_PATH) then
+                fs.remove(tmpPath)
+            end
+        end
+    end)
+    return okLog
+end
+
+local function showCrashScreen(heading, err, meta)
     if inCrashScreen then return end
     inCrashScreen = true
     emergencyReserve = nil
@@ -182,6 +267,8 @@ local function showCrashScreen(heading, err)
     if not okMsg or not msg or msg == "" then
         msg = MSG_OOM
     end
+
+    local savedLog = recordCrash(heading, msg, meta)
 
     pcall(function()
         w, h = gpu.getResolution()
@@ -209,7 +296,10 @@ local function showCrashScreen(heading, err)
         end
 
         if h >= 3 then
-            gpu.set(2, h - 1, "Tap screen or press any key to continue...")
+            local hint = savedLog
+                and "Logged to crash log. Tap or press any key..."
+                or "Tap screen or press any key to continue..."
+            gpu.set(2, h - 1, hint)
         end
     end)
 
@@ -342,8 +432,9 @@ local function refreshCurrent()
         if not ok or coroutine.status(activeProcess.routine) == "dead" then
             if not ok then
                 local appName = getAppName(activeProcess.path)
+                local appPath = activeProcess.path
                 killProcess(activeProcess)
-                showCrashScreen("App Crashed (" .. appName .. ")", err)
+                showCrashScreen("App Crashed (" .. appName .. ")", err, { kind = "crash", app = appName, path = appPath })
             else
                 killProcess(activeProcess)
             end
@@ -446,13 +537,13 @@ recoverDesktop = function()
         if desktopRoutine then
             local ok, err = coroutine.resume(desktopRoutine)
             if not ok then
-                showCrashScreen("Desktop Error", err)
+                showCrashScreen("Desktop Error", err, { kind = "desktop", app = "Desktop", path = "/ngos/bin/desktop.lua" })
             end
         end
     else
         local ok, err = coroutine.resume(desktopRoutine, "refresh")
         if not ok then
-            showCrashScreen("Desktop Error", err)
+            showCrashScreen("Desktop Error", err, { kind = "desktop", app = "Desktop", path = "/ngos/bin/desktop.lua" })
             desktopRoutine = loadDesktop()
             if desktopRoutine then
                 coroutine.resume(desktopRoutine)
@@ -543,7 +634,7 @@ clearScreen()
 if desktopRoutine then
     local ok, err = coroutine.resume(desktopRoutine)
     if not ok then
-        showCrashScreen("Desktop Error", err)
+        showCrashScreen("Desktop Error", err, { kind = "desktop", app = "Desktop", path = "/ngos/bin/desktop.lua" })
     end
 end
 
@@ -559,8 +650,9 @@ local function stepKernel()
             local culprit = activeProcess or processes[#processes]
             if culprit then
                 local appName = getAppName(culprit.path)
+                local appPath = culprit.path
                 killProcess(culprit)
-                showCrashScreen(MSG_LOW_MEM, appName .. " exceeded available memory.")
+                showCrashScreen(MSG_LOW_MEM, appName .. " exceeded available memory.", { kind = "low_mem", app = appName, path = appPath })
                 if activeProcess then
                     refreshCurrent()
                 else
@@ -592,9 +684,10 @@ local function stepKernel()
         local proc = findProcessByPid(eventData[2])
         if proc then
             local appName = getAppName(proc.path)
+            local appPath = proc.path
             local err = proc.bgError or "Background callback error"
             killProcess(proc)
-            showCrashScreen("App Crashed (" .. appName .. ")", err)
+            showCrashScreen("App Crashed (" .. appName .. ")", err, { kind = "bg_crash", app = appName, path = appPath })
             if activeProcess then
                 refreshCurrent()
             else
@@ -609,10 +702,11 @@ local function stepKernel()
         pendingSysBgError = nil
         if activeProcess then
             local appName = getAppName(activeProcess.path)
+            local appPath = activeProcess.path
             killProcess(activeProcess)
-            showCrashScreen("Background Error (" .. appName .. ")", err)
+            showCrashScreen("Background Error (" .. appName .. ")", err, { kind = "sys_bg", app = appName, path = appPath })
         else
-            showCrashScreen("Background Error", err)
+            showCrashScreen("Background Error", err, { kind = "sys_bg", app = "System" })
         end
         if activeProcess then
             refreshCurrent()
@@ -700,13 +794,15 @@ local function stepKernel()
             local ok, err = coroutine.resume(activeProcess.routine)
             if not ok then
                 local appName = getAppName(activeProcess.path)
+                local appPath = activeProcess.path
                 killProcess(activeProcess)
-                showCrashScreen("Launch Error (" .. appName .. ")", err)
+                showCrashScreen("Launch Error (" .. appName .. ")", err, { kind = "launch", app = appName, path = appPath })
                 recoverDesktop()
             end
             overlayDirty = true
         elseif launchErr then
-            showCrashScreen("Load Error", launchErr)
+            local appPath = eventData[2]
+            showCrashScreen("Load Error", launchErr, { kind = "load", app = getAppName(appPath), path = appPath })
             recoverDesktop()
         end
         handled = true
@@ -719,8 +815,9 @@ local function stepKernel()
             if not ok or coroutine.status(activeProcess.routine) == "dead" then
                 if not ok then
                     local appName = getAppName(activeProcess.path)
+                    local appPath = activeProcess.path
                     killProcess(activeProcess)
-                    showCrashScreen("App Crashed (" .. appName .. ")", err)
+                    showCrashScreen("App Crashed (" .. appName .. ")", err, { kind = "crash", app = appName, path = appPath })
                 else
                     killProcess(activeProcess)
                 end
@@ -732,7 +829,7 @@ local function stepKernel()
             if desktopRoutine then
                 local ok, err = coroutine.resume(desktopRoutine, table.unpack(eventData))
                 if not ok then
-                    showCrashScreen("Desktop Error", err)
+                    showCrashScreen("Desktop Error", err, { kind = "desktop", app = "Desktop", path = "/ngos/bin/desktop.lua" })
                     recoverDesktop()
                 end
                 overlayDirty = true
@@ -745,10 +842,13 @@ while true do
     local ok, err = pcall(stepKernel)
     if not ok then
         emergencyReserve = nil
+        local meta = { kind = "kernel", app = "Kernel" }
         if activeProcess then
+            meta.path = activeProcess.path
+            meta.app = getAppName(activeProcess.path)
             killProcess(activeProcess)
         end
-        showCrashScreen("Kernel Error", err)
+        showCrashScreen("Kernel Error", err, meta)
         pcall(recoverDesktop)
     end
 end
